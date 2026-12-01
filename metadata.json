@@ -1,0 +1,6 @@
+{
+  "name": "HSE Risk Assessment & Monitoring",
+  "description": "Bilingual English/Arabic enterprise HSE Risk Assessment, 5x5 Matrix Monitoring, and Mitigation Follow-Up application powered by Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

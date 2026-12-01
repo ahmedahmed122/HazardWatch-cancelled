@@ -1,0 +1,568 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Primitive Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // Verified bootstrapped owner email (requires email_verified == true to prevent spoofing)
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'rm3.lab.kafr.gabal@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isApprovedUser() {
+      return isSignedIn() && (
+        isBootstrappedAdmin() || (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approved == true
+        )
+      );
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrappedAdmin() || (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approved == true
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        )
+      );
+    }
+
+    function isReviewerOrAdmin() {
+      return isSignedIn() && (
+        isBootstrappedAdmin() || (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approved == true
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['reviewer', 'admin']
+        )
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Pillar 2: Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidBranding(data) {
+      return data.keys().hasAll(['orgNameEn', 'orgNameAr', 'logoDataUrl', 'autoApproveUsers', 'departments', 'updatedAt'])
+        && data.keys().hasOnly(['orgNameEn', 'orgNameAr', 'logoDataUrl', 'autoApproveUsers', 'departments', 'updatedAt'])
+        && data.orgNameEn is string && data.orgNameEn.size() >= 1 && data.orgNameEn.size() <= 120
+        && data.orgNameAr is string && data.orgNameAr.size() >= 1 && data.orgNameAr.size() <= 120
+        && data.logoDataUrl is string && data.logoDataUrl.size() <= 300000
+        && data.autoApproveUsers is bool
+        && data.departments is list && data.departments.size() >= 1 && data.departments.size() <= 40
+        && data.departments[0] is string && data.departments[0].size() >= 1 && data.departments[0].size() <= 120
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBootstrap(data) {
+      return data.keys().hasAll(['initialized', 'firstAdminUid', 'createdAt'])
+        && data.keys().hasOnly(['initialized', 'firstAdminUid', 'createdAt'])
+        && data.initialized == true
+        && isValidId(data.firstAdminUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['lastRiskNumber', 'updatedAt'])
+        && data.keys().hasOnly(['lastRiskNumber', 'updatedAt'])
+        && data.lastRiskNumber is int
+        && data.lastRiskNumber >= 1000
+        && data.lastRiskNumber <= 99999999
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'role', 'approved', 'department', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'role', 'approved', 'department', 'createdAt'])
+        && isValidId(data.uid) && data.uid == uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.photoURL is string && data.photoURL.size() <= 1000
+        && data.role in ['reporter', 'reviewer', 'admin']
+        && data.approved is bool
+        && data.department is string && data.department.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function expectedTier(score) {
+      return score <= 6 ? 'acceptable'
+        : (score <= 10 ? 'review'
+        : (score <= 15 ? 'high' : 'critical'));
+    }
+
+    function expectedAvgTier(score) {
+      return score <= 6.5 ? 'acceptable'
+        : (score <= 11.0 ? 'review'
+        : (score <= 15.5 ? 'high' : 'critical'));
+    }
+
+    function isValidEvalMap(ev) {
+      return ev is map
+        && ev.keys().hasAll(['severityPeople', 'severityProperty', 'severityFinal', 'likelihood', 'score', 'tier', 'evaluatedAt'])
+        && ev.keys().hasOnly(['severityPeople', 'severityProperty', 'severityFinal', 'likelihood', 'score', 'tier', 'evaluatedAt'])
+        && ev.severityPeople is int && ev.severityPeople >= 1 && ev.severityPeople <= 5
+        && ev.severityProperty is int && ev.severityProperty >= 1 && ev.severityProperty <= 5
+        && ev.severityFinal is int
+        && ev.severityFinal == (ev.severityPeople >= ev.severityProperty ? ev.severityPeople : ev.severityProperty)
+        && ev.likelihood is int && ev.likelihood >= 1 && ev.likelihood <= 5
+        && ev.score is int && ev.score == ev.severityFinal * ev.likelihood
+        && ev.tier is string && ev.tier == expectedTier(ev.score)
+        && ev.evaluatedAt is timestamp;
+    }
+
+    function isValidAverageEval(avg) {
+      return avg is map
+        && avg.keys().hasAll([
+          'evaluatorCount', 'avgSeverityPeople', 'avgSeverityProperty',
+          'avgSeverityFinal', 'avgLikelihood', 'avgScore',
+          'roundedSeverity', 'roundedLikelihood', 'tier', 'updatedAt'
+        ])
+        && avg.keys().hasOnly([
+          'evaluatorCount', 'avgSeverityPeople', 'avgSeverityProperty',
+          'avgSeverityFinal', 'avgLikelihood', 'avgScore',
+          'roundedSeverity', 'roundedLikelihood', 'tier', 'updatedAt'
+        ])
+        && avg.evaluatorCount is int && avg.evaluatorCount >= 1 && avg.evaluatorCount <= 10000
+        && avg.avgSeverityPeople is number && avg.avgSeverityPeople >= 1 && avg.avgSeverityPeople <= 5
+        && avg.avgSeverityProperty is number && avg.avgSeverityProperty >= 1 && avg.avgSeverityProperty <= 5
+        && avg.avgSeverityFinal is number && avg.avgSeverityFinal >= 1 && avg.avgSeverityFinal <= 5
+        && avg.avgLikelihood is number && avg.avgLikelihood >= 1 && avg.avgLikelihood <= 5
+        && avg.avgScore is number && avg.avgScore >= 1 && avg.avgScore <= 25
+        && avg.roundedSeverity is int && avg.roundedSeverity >= 1 && avg.roundedSeverity <= 5
+        && avg.roundedLikelihood is int && avg.roundedLikelihood >= 1 && avg.roundedLikelihood <= 5
+        && avg.tier is string && avg.tier == expectedAvgTier(avg.avgScore)
+        && avg.updatedAt is timestamp;
+    }
+
+    function isValidRisk(data) {
+      return data.keys().hasAll([
+          'riskCode', 'title', 'description', 'department', 'location',
+          'category', 'status', 'photoDataUrl', 'nextReviewDate',
+          'createdByUid', 'createdByName', 'createdAt', 'updatedAt',
+          'initialEval', 'currentEval'
+        ])
+        && data.keys().hasOnly([
+          'riskCode', 'title', 'description', 'department', 'location',
+          'category', 'status', 'photoDataUrl', 'nextReviewDate',
+          'createdByUid', 'createdByName', 'createdAt', 'updatedAt',
+          'initialEval', 'currentEval', 'averageEval'
+        ])
+        && data.riskCode is string && data.riskCode.size() >= 4 && data.riskCode.size() <= 32
+        && data.riskCode.matches('^[A-Z]{2,6}-[0-9]{3,8}$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.description is string && data.description.size() <= 3000
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 120
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 200
+        && data.category in ['Electrical', 'Chemical', 'Mechanical', 'Fire', 'Ergonomic', 'Environmental', 'Other']
+        && data.status in ['open', 'in_progress', 'monitoring', 'closed']
+        && data.photoDataUrl is string && data.photoDataUrl.size() <= 360000
+        && isValidDateStr(data.nextReviewDate)
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && isValidEvalMap(data.initialEval)
+        && isValidEvalMap(data.currentEval)
+        && (!('averageEval' in data) || isValidAverageEval(data.averageEval));
+    }
+
+    function isValidRating(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'evaluatorName', 'evaluatorDepartment',
+          'severityPeople', 'severityProperty', 'severityFinal',
+          'likelihood', 'score', 'tier', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'evaluatorName', 'evaluatorDepartment',
+          'severityPeople', 'severityProperty', 'severityFinal',
+          'likelihood', 'score', 'tier', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid) && data.uid == uid
+        && data.evaluatorName is string && data.evaluatorName.size() >= 1 && data.evaluatorName.size() <= 120
+        && data.evaluatorDepartment is string && data.evaluatorDepartment.size() <= 120
+        && data.severityPeople is int && data.severityPeople >= 1 && data.severityPeople <= 5
+        && data.severityProperty is int && data.severityProperty >= 1 && data.severityProperty <= 5
+        && data.severityFinal is int
+        && data.severityFinal == (data.severityPeople >= data.severityProperty ? data.severityPeople : data.severityProperty)
+        && data.likelihood is int && data.likelihood >= 1 && data.likelihood <= 5
+        && data.score is int && data.score == data.severityFinal * data.likelihood
+        && data.tier is string && data.tier == expectedTier(data.score)
+        && data.notes is string && data.notes.size() <= 2000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvaluation(data) {
+      return data.keys().hasAll([
+          'stage', 'severityPeople', 'severityProperty', 'severityFinal',
+          'likelihood', 'score', 'tier', 'notes', 'nextReviewDate',
+          'evaluatedByUid', 'evaluatedByName', 'evaluatedAt'
+        ])
+        && data.keys().hasOnly([
+          'stage', 'severityPeople', 'severityProperty', 'severityFinal',
+          'likelihood', 'score', 'tier', 'notes', 'nextReviewDate',
+          'evaluatedByUid', 'evaluatedByName', 'evaluatedAt'
+        ])
+        && data.stage in ['initial', 'followup', 'residual']
+        && data.severityPeople is int && data.severityPeople >= 1 && data.severityPeople <= 5
+        && data.severityProperty is int && data.severityProperty >= 1 && data.severityProperty <= 5
+        && data.severityFinal is int
+        && data.severityFinal == (data.severityPeople >= data.severityProperty ? data.severityPeople : data.severityProperty)
+        && data.likelihood is int && data.likelihood >= 1 && data.likelihood <= 5
+        && data.score is int && data.score == data.severityFinal * data.likelihood
+        && data.tier is string && data.tier == expectedTier(data.score)
+        && data.notes is string && data.notes.size() <= 2000
+        && isValidDateStr(data.nextReviewDate)
+        && isValidId(data.evaluatedByUid)
+        && data.evaluatedByName is string && data.evaluatedByName.size() >= 1 && data.evaluatedByName.size() <= 120
+        && data.evaluatedAt is timestamp;
+    }
+
+    function isValidAction(data) {
+      return data.keys().hasAll([
+          'controlMeasure', 'assignedToName', 'dueDate', 'status',
+          'evidencePhotoDataUrl', 'completedAt', 'createdByUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'controlMeasure', 'controlType', 'assignedToName', 'dueDate', 'status',
+          'evidencePhotoDataUrl', 'completedAt', 'createdByUid', 'createdAt'
+        ])
+        && data.controlMeasure is string && data.controlMeasure.size() >= 1 && data.controlMeasure.size() <= 500
+        && (!('controlType' in data) || data.controlType in ['elimination', 'substitution', 'engineering', 'administrative', 'ppe'])
+        && data.assignedToName is string && data.assignedToName.size() >= 1 && data.assignedToName.size() <= 120
+        && isValidDateStr(data.dueDate)
+        && data.status in ['pending', 'in_progress', 'completed']
+        && data.evidencePhotoDataUrl is string && data.evidencePhotoDataUrl.size() <= 360000
+        && (data.completedAt == null || data.completedAt is timestamp)
+        && (data.status == 'completed' ? data.completedAt is timestamp : data.completedAt == null)
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: settings
+    // -------------------------------------------------------------------------
+    match /settings/branding {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidBranding(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidBranding(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /settings/bootstrap {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidBootstrap(incoming())
+        && incoming().firstAdminUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/settings/bootstrap)
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.approved == true;
+      allow update, delete: if false;
+    }
+
+    match /settings/counters {
+      allow get: if isApprovedUser();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isApprovedUser()
+        && isValidCounter(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isApprovedUser()
+        && isValidCounter(incoming())
+        && incoming().lastRiskNumber > existing().lastRiskNumber
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: users (PII isolated to self or admin)
+    // -------------------------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && request.auth.uid == uid
+        && incoming().createdAt == request.time
+        && (
+          (
+            !exists(/databases/$(database)/documents/settings/bootstrap)
+            && existsAfter(/databases/$(database)/documents/settings/bootstrap)
+            && getAfter(/databases/$(database)/documents/settings/bootstrap).data.firstAdminUid == request.auth.uid
+            && incoming().role == 'admin'
+            && incoming().approved == true
+          )
+          || (
+            isBootstrappedAdmin()
+            && incoming().role == 'admin'
+            && incoming().approved == true
+          )
+          || (
+            incoming().role == 'reporter'
+            && (
+              incoming().approved == false
+              || (
+                incoming().approved == true
+                && exists(/databases/$(database)/documents/settings/branding)
+                && get(/databases/$(database)/documents/settings/branding).data.autoApproveUsers == true
+              )
+            )
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['approved', 'role', 'department', 'displayName', 'photoURL'])
+          )
+          || (
+            request.auth.uid == uid
+            && incoming().role == existing().role
+            && incoming().approved == existing().approved
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'photoURL'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: risks
+    // -------------------------------------------------------------------------
+    match /risks/{riskId} {
+      allow get: if isValidId(riskId) && isApprovedUser();
+      allow list: if isApprovedUser() && resource.data.status in ['open', 'in_progress', 'monitoring', 'closed'];
+
+      allow create: if isSignedIn()
+        && isValidId(riskId)
+        && isValidRisk(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isApprovedUser()
+        && (incoming().status != 'closed' || isReviewerOrAdmin());
+
+      allow update: if isSignedIn()
+        && isValidId(riskId)
+        && isValidRisk(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().initialEval == existing().initialEval
+        && isApprovedUser()
+        && (
+          isAdmin()
+          || (
+            existing().status != 'closed'
+            && (
+              // Action 1: Reviewer logs post-mitigation re-evaluation (updates currentEval, nextReviewDate & optional status)
+              (
+                isReviewerOrAdmin()
+                && incoming().diff(existing()).affectedKeys().hasOnly(['currentEval', 'nextReviewDate', 'status', 'updatedAt'])
+              )
+              // Action 2: Status update (closing requires reviewer or admin)
+              || (
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                && (incoming().status != 'closed' || isReviewerOrAdmin())
+              )
+              // Action 3: Risk details edit by creator or reviewer
+              || (
+                (existing().createdByUid == request.auth.uid || isReviewerOrAdmin())
+                && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'department', 'location', 'category', 'nextReviewDate', 'photoDataUrl', 'updatedAt'])
+              )
+              // Action 4: Any approved user submits/updates their peer rating & recalculates averageEval atomically
+              || (
+                incoming().diff(existing()).affectedKeys().hasOnly(['averageEval', 'updatedAt'])
+                && existsAfter(/databases/$(database)/documents/risks/$(riskId)/ratings/$(request.auth.uid))
+              )
+            )
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(riskId) && isAdmin();
+
+      // -----------------------------------------------------------------------
+      // Subcollection: ratings (Multi-Evaluator Team Assessments for Average)
+      // -----------------------------------------------------------------------
+      match /ratings/{uid} {
+        allow get: if isValidId(riskId) && isValidId(uid)
+          && isApprovedUser()
+          && exists(/databases/$(database)/documents/risks/$(riskId));
+        allow list: if isValidId(riskId)
+          && isApprovedUser()
+          && resource.data.tier in ['acceptable', 'review', 'high', 'critical'];
+
+        allow create: if isSignedIn()
+          && isValidId(riskId)
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && isValidRating(incoming(), uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isApprovedUser()
+          && existsAfter(/databases/$(database)/documents/risks/$(riskId))
+          && (
+            !exists(/databases/$(database)/documents/risks/$(riskId))
+            || get(/databases/$(database)/documents/risks/$(riskId)).data.status != 'closed'
+            || isAdmin()
+          );
+
+        allow update: if isSignedIn()
+          && isValidId(riskId)
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && isValidRating(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'evaluatorName', 'evaluatorDepartment', 'severityPeople',
+            'severityProperty', 'severityFinal', 'likelihood', 'score',
+            'tier', 'notes', 'updatedAt'
+          ])
+          && isApprovedUser()
+          && exists(/databases/$(database)/documents/risks/$(riskId))
+          && (
+            get(/databases/$(database)/documents/risks/$(riskId)).data.status != 'closed'
+            || isAdmin()
+          );
+
+        allow delete: if isSignedIn() && isValidId(riskId) && isValidId(uid) && isAdmin();
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: evaluations (Immutable Formal Re-Evaluation Audit Log)
+      // -----------------------------------------------------------------------
+      match /evaluations/{evalId} {
+        allow get: if isValidId(riskId) && isValidId(evalId)
+          && isApprovedUser()
+          && exists(/databases/$(database)/documents/risks/$(riskId));
+        allow list: if isValidId(riskId)
+          && isApprovedUser()
+          && resource.data.stage in ['initial', 'followup', 'residual'];
+
+        allow create: if isSignedIn()
+          && isValidId(riskId)
+          && isValidId(evalId)
+          && isValidEvaluation(incoming())
+          && incoming().evaluatedByUid == request.auth.uid
+          && incoming().evaluatedAt == request.time
+          && isApprovedUser()
+          && existsAfter(/databases/$(database)/documents/risks/$(riskId))
+          && (
+            (
+              incoming().stage == 'initial'
+              && !exists(/databases/$(database)/documents/risks/$(riskId))
+              && getAfter(/databases/$(database)/documents/risks/$(riskId)).data.initialEval.score == incoming().score
+            )
+            || (
+              incoming().stage in ['followup', 'residual']
+              && isReviewerOrAdmin()
+              && getAfter(/databases/$(database)/documents/risks/$(riskId)).data.currentEval.score == incoming().score
+              && (
+                isAdmin()
+                || (
+                  exists(/databases/$(database)/documents/risks/$(riskId))
+                  && get(/databases/$(database)/documents/risks/$(riskId)).data.status != 'closed'
+                )
+              )
+            )
+          );
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(riskId) && isValidId(evalId) && isAdmin();
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: actions (Mitigation Controls)
+      // -----------------------------------------------------------------------
+      match /actions/{actionId} {
+        allow get: if isValidId(riskId) && isValidId(actionId)
+          && isApprovedUser()
+          && exists(/databases/$(database)/documents/risks/$(riskId));
+        allow list: if isValidId(riskId)
+          && isApprovedUser()
+          && resource.data.status in ['pending', 'in_progress', 'completed'];
+
+        allow create: if isSignedIn()
+          && isValidId(riskId)
+          && isValidId(actionId)
+          && isValidAction(incoming())
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && isApprovedUser()
+          && existsAfter(/databases/$(database)/documents/risks/$(riskId))
+          && (incoming().status != 'completed' || isReviewerOrAdmin());
+
+        allow update: if isSignedIn()
+          && isValidId(riskId)
+          && isValidId(actionId)
+          && isValidAction(incoming())
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && isApprovedUser()
+          && exists(/databases/$(database)/documents/risks/$(riskId))
+          && (
+            isAdmin()
+            || (
+              get(/databases/$(database)/documents/risks/$(riskId)).data.status != 'closed'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'controlMeasure', 'controlType', 'assignedToName', 'dueDate', 'status', 'evidencePhotoDataUrl', 'completedAt'
+              ])
+              && (
+                (incoming().status != 'completed' && existing().status != 'completed')
+                || isReviewerOrAdmin()
+              )
+            )
+          );
+
+        allow delete: if isSignedIn() && isValidId(riskId) && isValidId(actionId) && isAdmin();
+      }
+    }
+  }
+}

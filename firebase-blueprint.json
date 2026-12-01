@@ -1,0 +1,445 @@
+{
+  "entities": {
+    "BrandingSettings": {
+      "title": "BrandingSettings",
+      "description": "Organization branding configuration, custom logo, auto-approval toggle, and managed department list.",
+      "type": "object",
+      "properties": {
+        "orgNameEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Organization display name in English."
+        },
+        "orgNameAr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Organization display name in Arabic."
+        },
+        "logoDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "description": "Custom logo data URL (compressed <200KB) or relative asset path."
+        },
+        "autoApproveUsers": {
+          "type": "boolean",
+          "description": "Whether newly registered accounts are automatically approved."
+        },
+        "departments": {
+          "type": "array",
+          "description": "Managed list of organization departments (max 40)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["orgNameEn", "orgNameAr", "logoDataUrl", "autoApproveUsers", "departments", "updatedAt"]
+    },
+    "BootstrapState": {
+      "title": "BootstrapState",
+      "description": "Immutable singleton marker recording the first admin user who initialized the database.",
+      "type": "object",
+      "properties": {
+        "initialized": {
+          "type": "boolean"
+        },
+        "firstAdminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["initialized", "firstAdminUid", "createdAt"]
+    },
+    "RiskCounter": {
+      "title": "RiskCounter",
+      "description": "Monotonically increasing atomic risk sequence counter preventing duplicate RSK-NNNN codes.",
+      "type": "object",
+      "properties": {
+        "lastRiskNumber": {
+          "type": "integer",
+          "description": "Highest allocated sequential risk number (>= 1000)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["lastRiskNumber", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile with RBAC role and admin approval status.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "role": {
+          "type": "string",
+          "enum": ["reporter", "reviewer", "admin"]
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "role", "approved", "department", "createdAt"]
+    },
+    "Risk": {
+      "title": "Risk",
+      "description": "HSE risk register record with denormalized initial, residual, and multi-evaluator average risk evaluations.",
+      "type": "object",
+      "properties": {
+        "riskCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Z]{2,6}-[0-9]{3,8}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Electrical", "Chemical", "Mechanical", "Fire", "Ergonomic", "Environmental", "Other"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "in_progress", "monitoring", "closed"]
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "maxLength": 360000
+        },
+        "nextReviewDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "initialEval": {
+          "type": "object"
+        },
+        "currentEval": {
+          "type": "object"
+        },
+        "averageEval": {
+          "type": "object",
+          "description": "Aggregated mean evaluation across all team members who rated this risk."
+        }
+      },
+      "required": [
+        "riskCode",
+        "title",
+        "description",
+        "department",
+        "location",
+        "category",
+        "status",
+        "photoDataUrl",
+        "nextReviewDate",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt",
+        "initialEval",
+        "currentEval"
+      ]
+    },
+    "RiskRating": {
+      "title": "RiskRating",
+      "description": "Individual team member risk evaluation stored per evaluator UID to compute consensus averages.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "evaluatorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "evaluatorDepartment": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "severityPeople": {
+          "type": "integer"
+        },
+        "severityProperty": {
+          "type": "integer"
+        },
+        "severityFinal": {
+          "type": "integer"
+        },
+        "likelihood": {
+          "type": "integer"
+        },
+        "score": {
+          "type": "integer"
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["acceptable", "review", "high", "critical"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "evaluatorName",
+        "evaluatorDepartment",
+        "severityPeople",
+        "severityProperty",
+        "severityFinal",
+        "likelihood",
+        "score",
+        "tier",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RiskEvaluation": {
+      "title": "RiskEvaluation",
+      "description": "Immutable evaluation audit entry (initial, followup, or residual) under a risk document.",
+      "type": "object",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "enum": ["initial", "followup", "residual"]
+        },
+        "severityPeople": {
+          "type": "integer"
+        },
+        "severityProperty": {
+          "type": "integer"
+        },
+        "severityFinal": {
+          "type": "integer"
+        },
+        "likelihood": {
+          "type": "integer"
+        },
+        "score": {
+          "type": "integer"
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["acceptable", "review", "high", "critical"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "nextReviewDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "evaluatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "evaluatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "evaluatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "stage",
+        "severityPeople",
+        "severityProperty",
+        "severityFinal",
+        "likelihood",
+        "score",
+        "tier",
+        "notes",
+        "nextReviewDate",
+        "evaluatedByUid",
+        "evaluatedByName",
+        "evaluatedAt"
+      ]
+    },
+    "MitigationAction": {
+      "title": "MitigationAction",
+      "description": "Corrective or preventive control measure assigned under a risk document.",
+      "type": "object",
+      "properties": {
+        "controlMeasure": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "controlType": {
+          "type": "string",
+          "enum": ["elimination", "substitution", "engineering", "administrative", "ppe"],
+          "description": "Optional ISO 45001 Hierarchy of Controls classification."
+        },
+        "assignedToName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dueDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "in_progress", "completed"]
+        },
+        "evidencePhotoDataUrl": {
+          "type": "string",
+          "maxLength": 360000
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "controlMeasure",
+        "assignedToName",
+        "dueDate",
+        "status",
+        "evidencePhotoDataUrl",
+        "completedAt",
+        "createdByUid",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/settings/branding": {
+      "schema": { "$ref": "#/entities/BrandingSettings" },
+      "description": "Publicly readable organization branding settings writable only by admins."
+    },
+    "/settings/bootstrap": {
+      "schema": { "$ref": "#/entities/BootstrapState" },
+      "description": "One-time immutable marker created atomically with the first admin account."
+    },
+    "/settings/counters": {
+      "schema": { "$ref": "#/entities/RiskCounter" },
+      "description": "Atomic monotonically increasing sequence counter for unique risk codes."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles containing PII (email) and RBAC role/approval flags."
+    },
+    "/risks/{riskId}": {
+      "schema": { "$ref": "#/entities/Risk" },
+      "description": "HSE risk records readable and writable by approved users with denormalized team average evaluation."
+    },
+    "/risks/{riskId}/ratings/{uid}": {
+      "schema": { "$ref": "#/entities/RiskRating" },
+      "description": "Per-user independent risk evaluations used to compute the team consensus average."
+    },
+    "/risks/{riskId}/evaluations/{evalId}": {
+      "schema": { "$ref": "#/entities/RiskEvaluation" },
+      "description": "Immutable evaluation audit trail for a parent risk."
+    },
+    "/risks/{riskId}/actions/{actionId}": {
+      "schema": { "$ref": "#/entities/MitigationAction" },
+      "description": "Mitigation actions and evidence attachments for a parent risk."
+    }
+  }
+}
